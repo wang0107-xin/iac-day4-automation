@@ -1,9 +1,15 @@
 .env
+.venv/
 .terraform/
 *.tfstate
 *.tfstate.*
-*.tfplan
+*.tfplan*
+terraform.tfvars
+*.bak
 crash.log
 runtime/
 *.retry
 *.log
+*.pem
+*.key
+__pycache__/
