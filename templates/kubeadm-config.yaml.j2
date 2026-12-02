@@ -1,0 +1,28 @@
+apiVersion: kubeadm.k8s.io/v1beta3
+kind: InitConfiguration
+localAPIEndpoint:
+  advertiseAddress: "{{ hostvars['controlplane'].node_ip }}"
+  bindPort: 6443
+nodeRegistration:
+  name: "{{ inventory_hostname }}"
+  criSocket: "unix:///run/containerd/containerd.sock"
+  imagePullPolicy: "IfNotPresent"
+---
+apiVersion: kubeadm.k8s.io/v1beta3
+kind: ClusterConfiguration
+clusterName: "{{ cluster_name }}"
+kubernetesVersion: "v{{ kubernetes_version }}"
+controlPlaneEndpoint: "{{ hostvars['controlplane'].node_ip }}:6443"
+imageRepository: "{{ kubernetes_image_repository }}"
+networking:
+  serviceSubnet: "{{ service_subnet }}"
+  podSubnet: "{{ pod_subnet }}"
+  dnsDomain: "{{ cluster_dns_domain }}"
+apiServer:
+  certSANs:
+    - "controlplane"
+    - "{{ hostvars['controlplane'].node_ip }}"
+---
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+cgroupDriver: systemd

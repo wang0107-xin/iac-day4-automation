@@ -1,0 +1,451 @@
+---
+- name: Prepare all Kubernetes nodes
+  hosts: k8s_nodes
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Collect service facts
+      ansible.builtin.service_facts:
+
+    - name: Validate inventory node addresses
+      ansible.builtin.assert:
+        that:
+          - node_ip is defined
+          - node_ip | length > 0
+          - ansible_architecture == "x86_64"
+        fail_msg: "node_ip 缺失或节点不是 x86_64"
+
+    - name: Set hostname
+      ansible.builtin.hostname:
+        name: "{{ inventory_hostname }}"
+
+    - name: Add Kubernetes node names to /etc/hosts
+      ansible.builtin.blockinfile:
+        path: /etc/hosts
+        marker: "# {mark} ANSIBLE MANAGED KUBERNETES NODES"
+        block: |
+          {{ hostvars['controlplane'].node_ip }} controlplane
+          {% for worker in groups['workers'] %}
+          {{ hostvars[worker].node_ip }} {{ worker }}
+          {% endfor %}
+
+    - name: Install base operating system packages
+      ansible.builtin.dnf:
+        name:
+          - dnf-plugins-core
+          - conntrack-tools
+          - socat
+          - iptables
+          - iproute-tc
+          - nfs-utils
+          - curl
+          - tar
+          - python3
+        state: present
+        update_cache: true
+
+    - name: Configure Kubernetes v1.30 package repository
+      ansible.builtin.copy:
+        dest: /etc/yum.repos.d/kubernetes.repo
+        mode: "0644"
+        content: |
+          [kubernetes]
+          name=Kubernetes
+          baseurl=http://mirrors.cloud.aliyuncs.com/kubernetes-new/core/stable/v1.30/rpm/
+          enabled=1
+          gpgcheck=1
+          repo_gpgcheck=0
+          gpgkey=http://mirrors.cloud.aliyuncs.com/kubernetes-new/core/stable/v1.30/rpm/repodata/repomd.xml.key
+          exclude=kubelet kubeadm kubectl cri-tools kubernetes-cni
+
+    - name: Install fixed Kubernetes packages
+      ansible.builtin.dnf:
+        name:
+          - "kubelet-{{ kubernetes_version }}"
+          - "kubeadm-{{ kubernetes_version }}"
+          - "kubectl-{{ kubernetes_version }}"
+        state: present
+        disable_excludes: kubernetes
+        update_cache: true
+
+    - name: Disable active swap
+      ansible.builtin.command:
+        cmd: swapoff -a
+      when: ansible_swaptotal_mb | int > 0
+      changed_when: true
+
+    - name: Comment swap entries in /etc/fstab
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '^([^#].*[[:space:]]swap[[:space:]].*)$'
+        replace: '# \1'
+
+    - name: Load overlay and bridge netfilter modules
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/kubernetes.conf
+        mode: "0644"
+        content: |
+          overlay
+          br_netfilter
+
+    - name: Load required kernel modules
+      ansible.builtin.command:
+        cmd: "modprobe {{ item }}"
+      loop:
+        - overlay
+        - br_netfilter
+      changed_when: false
+
+    - name: Configure Kubernetes sysctl values
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-kubernetes-cri.conf
+        mode: "0644"
+        content: |
+          net.bridge.bridge-nf-call-iptables  = 1
+          net.bridge.bridge-nf-call-ip6tables = 1
+          net.ipv4.ip_forward                 = 1
+
+    - name: Apply sysctl values
+      ansible.builtin.command:
+        cmd: sysctl --system
+      changed_when: false
+
+    - name: Set SELinux to permissive immediately
+      ansible.builtin.command:
+        cmd: setenforce 0
+      when: ansible_selinux.status | default('disabled') == 'enforcing'
+      changed_when: true
+
+    - name: Persist SELinux permissive mode
+      ansible.builtin.lineinfile:
+        path: /etc/selinux/config
+        regexp: '^SELINUX='
+        line: 'SELINUX=permissive'
+
+    - name: Stop firewalld in the isolated lab VPC
+      ansible.builtin.systemd:
+        name: firewalld
+        state: stopped
+        enabled: false
+      when: "'firewalld.service' in ansible_facts.services"
+
+    - name: Set containerd sandbox image to the cached Kubernetes pause image
+      ansible.builtin.lineinfile:
+        path: /etc/containerd/config.toml
+        regexp: '^\s*sandbox_image\s*=.*$'
+        line: '    sandbox_image = "{{ containerd_sandbox_image }}"'
+        insertafter: '^\s*\[plugins\."io\.containerd\.grpc\.v1\.cri"\]\s*$'
+      notify: Restart containerd
+
+    - name: Enable containerd registry configuration path
+      ansible.builtin.lineinfile:
+        path: /etc/containerd/config.toml
+        regexp: '^\s*config_path\s*=.*$'
+        line: '      config_path = "/etc/containerd/certs.d"'
+        insertafter: '^\s*\[plugins\."io\.containerd\.grpc\.v1\.cri"\.registry\]\s*$'
+      notify: Restart containerd
+
+    - name: Create containerd registry mirror directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - /etc/containerd/certs.d
+        - /etc/containerd/certs.d/docker.io
+
+    - name: Configure Docker Hub mirror for containerd
+      ansible.builtin.copy:
+        dest: /etc/containerd/certs.d/docker.io/hosts.toml
+        mode: "0644"
+        content: |
+          server = "https://registry-1.docker.io"
+
+          [host."{{ docker_hub_mirror }}"]
+            capabilities = ["pull", "resolve"]
+      when: docker_hub_mirror | length > 0
+      notify: Restart containerd
+
+    - name: Enable and start containerd
+      ansible.builtin.systemd:
+        name: containerd
+        state: started
+        enabled: true
+
+    - name: Enable kubelet
+      ansible.builtin.systemd:
+        name: kubelet
+        enabled: true
+
+    - name: Apply pending containerd changes
+      ansible.builtin.meta: flush_handlers
+
+    - name: Read kubelet package version
+      ansible.builtin.command:
+        cmd: rpm -q kubelet
+      register: kubelet_rpm
+      changed_when: false
+
+    - name: Assert kubelet version
+      ansible.builtin.assert:
+        that:
+          - "'1.30.4' in kubelet_rpm.stdout"
+
+    - name: Read kubeadm version
+      ansible.builtin.command:
+        cmd: kubeadm version -o short
+      register: kubeadm_version
+      changed_when: false
+
+    - name: Assert kubeadm version
+      ansible.builtin.assert:
+        that:
+          - "kubeadm_version.stdout == 'v1.30.4'"
+
+    - name: Verify containerd is active
+      ansible.builtin.command:
+        cmd: systemctl is-active containerd
+      register: containerd_active
+      changed_when: false
+
+    - name: Assert containerd state
+      ansible.builtin.assert:
+        that:
+          - "containerd_active.stdout == 'active'"
+
+    - name: Verify containerd SystemdCgroup
+      ansible.builtin.command:
+        cmd: grep -q 'SystemdCgroup = true' /etc/containerd/config.toml
+      changed_when: false
+
+    - name: Verify containerd sandbox image
+      ansible.builtin.command:
+        cmd: grep -q 'registry.aliyuncs.com/google_containers/pause:3.9' /etc/containerd/config.toml
+      changed_when: false
+
+    - name: Verify CRI is reachable
+      ansible.builtin.command:
+        cmd: crictl info
+      register: crictl_info
+      changed_when: false
+
+    - name: Count cached Kubernetes images
+      ansible.builtin.command:
+        cmd: ctr -n k8s.io images list -q
+      register: cached_images
+      changed_when: false
+
+    - name: Assert at least seven cached images
+      ansible.builtin.assert:
+        that:
+          - cached_images.stdout_lines | length >= 7
+        fail_msg: "k8s.io 命名空间中的缓存镜像少于 7 个"
+
+    - name: Verify bridge netfilter is loaded
+      ansible.builtin.command:
+        cmd: lsmod
+      register: loaded_modules
+      changed_when: false
+
+    - name: Assert required modules are loaded
+      ansible.builtin.assert:
+        that:
+          - "'overlay' in loaded_modules.stdout"
+          - "'br_netfilter' in loaded_modules.stdout"
+
+  handlers:
+    - name: Restart containerd
+      ansible.builtin.systemd:
+        name: containerd
+        state: restarted
+        enabled: true
+
+- name: Initialize the Kubernetes control plane
+  hosts: controlplane
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Check whether the control plane is already initialized
+      ansible.builtin.stat:
+        path: /etc/kubernetes/admin.conf
+      register: admin_conf
+
+    - name: Render kubeadm initialization configuration
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../templates/kubeadm-config.yaml.j2"
+        dest: /root/kubeadm-config.yaml
+        mode: "0600"
+
+    - name: Initialize Kubernetes with kubeadm
+      ansible.builtin.command:
+        cmd: kubeadm init --config /root/kubeadm-config.yaml
+      when: not admin_conf.stat.exists
+      register: kubeadm_init
+      no_log: true
+
+    - name: Create root kubeconfig directory
+      ansible.builtin.file:
+        path: /root/.kube
+        state: directory
+        mode: "0700"
+
+    - name: Install administrator kubeconfig
+      ansible.builtin.copy:
+        src: /etc/kubernetes/admin.conf
+        dest: /root/.kube/config
+        remote_src: true
+        mode: "0600"
+
+    - name: Copy Calico manifest to control plane
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../files/calico.yaml"
+        dest: /root/calico.yaml
+        mode: "0644"
+
+    - name: Install Calico networking
+      ansible.builtin.command:
+        cmd: kubectl --kubeconfig /root/.kube/config apply -f /root/calico.yaml
+      register: calico_apply
+
+    - name: Wait for the control plane node to become Ready
+      ansible.builtin.command:
+        cmd: kubectl --kubeconfig /root/.kube/config wait --for=condition=Ready node/controlplane --timeout=900s
+      changed_when: false
+
+    - name: Create a fresh worker join command
+      ansible.builtin.command:
+        cmd: kubeadm token create --print-join-command
+      register: join_command
+      changed_when: false
+      no_log: true
+
+- name: Join worker nodes
+  hosts: workers
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Join worker to Kubernetes
+      ansible.builtin.command:
+        cmd: "{{ hostvars['controlplane'].join_command.stdout }} --node-name {{ inventory_hostname }} --cri-socket unix:///run/containerd/containerd.sock"
+        creates: /etc/kubernetes/kubelet.conf
+      no_log: true
+
+    - name: Wait for kubelet to become active
+      ansible.builtin.command:
+        cmd: systemctl is-active kubelet
+      register: worker_kubelet
+      until: worker_kubelet.stdout == "active"
+      retries: 30
+      delay: 10
+      changed_when: false
+
+- name: Verify cluster, network and DNS
+  hosts: controlplane
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Wait for all nodes to become Ready
+      ansible.builtin.command:
+        cmd: kubectl --kubeconfig /root/.kube/config wait --for=condition=Ready nodes --all --timeout=900s
+      changed_when: false
+
+    - name: Wait for Calico node DaemonSet
+      ansible.builtin.command:
+        cmd: kubectl --kubeconfig /root/.kube/config -n kube-system rollout status daemonset/calico-node --timeout=900s
+      changed_when: false
+
+    - name: Wait for Calico kube-controllers
+      ansible.builtin.command:
+        cmd: kubectl --kubeconfig /root/.kube/config -n kube-system rollout status deployment/calico-kube-controllers --timeout=600s
+      changed_when: false
+
+    - name: Wait for kube-proxy
+      ansible.builtin.command:
+        cmd: kubectl --kubeconfig /root/.kube/config -n kube-system rollout status daemonset/kube-proxy --timeout=600s
+      changed_when: false
+
+    - name: Wait for CoreDNS
+      ansible.builtin.command:
+        cmd: kubectl --kubeconfig /root/.kube/config -n kube-system rollout status deployment/coredns --timeout=600s
+      changed_when: false
+
+    - name: Copy network check manifest to control plane
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../manifests/network-check.yaml"
+        dest: /root/network-check.yaml
+        mode: "0644"
+
+    - name: Create cross-node network check Pods
+      ansible.builtin.command:
+        cmd: kubectl --kubeconfig /root/.kube/config apply -f /root/network-check.yaml
+      register: network_check_apply
+
+    - name: Wait for the control plane check Pod
+      ansible.builtin.command:
+        cmd: kubectl --kubeconfig /root/.kube/config wait --for=condition=Ready pod/netcheck-control --timeout=300s
+      changed_when: false
+
+    - name: Wait for the worker check Pod
+      ansible.builtin.command:
+        cmd: kubectl --kubeconfig /root/.kube/config wait --for=condition=Ready pod/netcheck-worker --timeout=300s
+      changed_when: false
+
+    - name: Read control plane check Pod IP
+      ansible.builtin.command:
+        cmd: kubectl --kubeconfig /root/.kube/config get pod netcheck-control -o jsonpath={.status.podIP}
+      register: control_pod_ip
+      changed_when: false
+
+    - name: Ping control plane Pod from worker Pod
+      ansible.builtin.command:
+        cmd: "kubectl --kubeconfig /root/.kube/config exec netcheck-worker -- ping -c 3 {{ control_pod_ip.stdout }}"
+      register: cross_node_ping
+      changed_when: false
+
+    - name: Verify Kubernetes service DNS
+      ansible.builtin.shell: >-
+        kubectl --kubeconfig /root/.kube/config run dns-check
+        --rm -i --restart=Never --image={{ dns_test_image }}
+        --command -- nslookup kubernetes.default.svc.cluster.local
+      register: dns_check
+      changed_when: false
+
+    - name: Assert DNS returns the service CIDR address
+      ansible.builtin.assert:
+        that:
+          - "'10.96.0.1' in (dns_check.stdout + dns_check.stderr)"
+        fail_msg: "集群 DNS 未返回 kubernetes.default 的 Service IP"
+
+    - name: Read cluster nodes
+      ansible.builtin.command:
+        cmd: kubectl --kubeconfig /root/.kube/config get nodes -o wide
+      register: cluster_nodes
+      changed_when: false
+
+    - name: Show cluster nodes
+      ansible.builtin.debug:
+        var: cluster_nodes.stdout_lines
+
+    - name: Read kube-system Pods
+      ansible.builtin.command:
+        cmd: kubectl --kubeconfig /root/.kube/config -n kube-system get pods -o wide
+      register: system_pods
+      changed_when: false
+
+    - name: Show kube-system Pods
+      ansible.builtin.debug:
+        var: system_pods.stdout_lines
+
+    - name: Show cross-node ping result
+      ansible.builtin.debug:
+        var: cross_node_ping.stdout_lines
+
+    - name: Show DNS result
+      ansible.builtin.debug:
+        msg:
+          - "{{ dns_check.stdout_lines }}"
+          - "{{ dns_check.stderr_lines }}"
