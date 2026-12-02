@@ -69,6 +69,12 @@ def exact_one(items, field, expected, label):
     return matches[0]
 
 
+def custom_value(value):
+    if isinstance(value, dict):
+        value = value.get("value", "")
+    return str(value or "").strip()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--nodes-json", required=True)
@@ -102,6 +108,7 @@ def main():
         if instance_id not in expected_ids:
             continue
 
+        current_fields["node_role"] = custom_value(current_fields.get("node_role"))
         current_fields["lifecycle_status"] = args.status
         current_fields["last_sync_at"] = now
         current_fields["terraform_environment"] = "day4"
