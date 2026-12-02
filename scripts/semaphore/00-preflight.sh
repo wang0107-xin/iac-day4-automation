@@ -36,7 +36,6 @@ curl -fsS \
   | python3 -c '
 import json
 import sys
-
 data = json.load(sys.stdin)
 assert data["netbox-version"] == "4.7.5", data["netbox-version"]
 '
@@ -47,7 +46,6 @@ curl -fsS \
   | python3 -c '
 import json
 import sys
-
 data = json.load(sys.stdin)
 assert len(data["results"]) == 1, len(data["results"])
 '
