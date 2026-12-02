@@ -8,6 +8,7 @@ PLAN_JSON="${STATE_DIR}/day4-plan.json"
 
 mkdir -p "${STATE_DIR}"
 export TF_IN_AUTOMATION=1
+export TF_CLI_CONFIG_FILE="${TF_CLI_CONFIG_FILE:-/terraform-plugin-cache/terraformrc}"
 export CHECKPOINT_DISABLE=1
 
 terraform -chdir="${ROOT}/terraform" init -input=false

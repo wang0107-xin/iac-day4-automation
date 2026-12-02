@@ -6,6 +6,7 @@ STATE_DIR="${STATE_DIR:-/state}"
 DESTROY_PLAN="${STATE_DIR}/day4-destroy.tfplan"
 DESTROY_JSON="${STATE_DIR}/day4-destroy.json"
 export TF_IN_AUTOMATION=1
+export TF_CLI_CONFIG_FILE="${TF_CLI_CONFIG_FILE:-/terraform-plugin-cache/terraformrc}"
 export CHECKPOINT_DISABLE=1
 
 terraform -chdir="${ROOT}/terraform" init \
