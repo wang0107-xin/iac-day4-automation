@@ -8,6 +8,10 @@ DESTROY_JSON="${STATE_DIR}/day4-destroy.json"
 export TF_IN_AUTOMATION=1
 export CHECKPOINT_DISABLE=1
 
+terraform -chdir="${ROOT}/terraform" init \
+  -input=false \
+  -reconfigure
+
 terraform -chdir="${ROOT}/terraform" plan \
   -destroy \
   -input=false \
