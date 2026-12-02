@@ -61,8 +61,14 @@ def exact_one(items, field, expected, label):
     return matches[0]
 
 
+def custom_value(value):
+    if isinstance(value, dict):
+        value = value.get("value", "")
+    return str(value or "").strip()
+
+
 def ip_only(value):
-    return str(value or "").strip().split("/", 1)[0]
+    return custom_value(value).split("/", 1)[0]
 
 
 def build_inventory():
@@ -85,14 +91,14 @@ def build_inventory():
 
     for vm in vms:
         fields = vm.get("custom_fields") or {}
-        lifecycle = str(fields.get("lifecycle_status") or "")
+        lifecycle = custom_value(fields.get("lifecycle_status"))
         if lifecycle not in {"staged", "active"}:
             continue
 
-        ansible_name = str(fields.get("ansible_name") or "").strip()
+        ansible_name = custom_value(fields.get("ansible_name"))
         public_ip = ip_only(fields.get("public_ip"))
         private_ip = ip_only(fields.get("private_ip"))
-        node_role = str(fields.get("node_role") or "").strip()
+        node_role = custom_value(fields.get("node_role"))
         if not ansible_name or not public_ip or not private_ip:
             continue
 
