@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frontend-html
+  namespace: iac-frontend
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  labels:
+    app.kubernetes.io/name: frontend
+    app.kubernetes.io/part-of: iac-day5
+data:
+  index.html: |
+    <!doctype html>
+    <html lang="zh-CN">
+      <head>
+        <meta charset="utf-8">
+        <title>Day 5 Frontend</title>
+      </head>
+      <body>
+        <h1>Day 5 Frontend OK</h1>
+        <p>Deployed and reconciled by Argo CD.</p>
+        <p>Namespace: iac-frontend</p>
+      </body>
+    </html>

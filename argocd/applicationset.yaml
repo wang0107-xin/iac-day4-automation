@@ -1,0 +1,44 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: iac-apps
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-5"
+spec:
+  goTemplate: false
+
+  generators:
+    - git:
+        repoURL: 
+        revision: main
+        directories:
+          - path: "apps/*"
+
+  template:
+    metadata:
+      name: "{{path.basename}}"
+      labels:
+        managed-by: applicationset
+        project: iac-platform
+    spec:
+      project: iac-platform
+      revisionHistoryLimit: 5
+
+      source:
+        repoURL: 
+        targetRevision: main
+        path: "{{path}}"
+
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "iac-{{path.basename}}"
+
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+          - PrunePropagationPolicy=foreground
+          - ApplyOutOfSyncOnly=true
