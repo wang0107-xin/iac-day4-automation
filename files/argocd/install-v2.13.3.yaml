@@ -23339,7 +23339,7 @@ spec:
               key: auth
               name: argocd-redis
         image: redis:7.0.15-alpine
-        imagePullPolicy: Always
+        imagePullPolicy: IfNotPresent
         name: redis
         ports:
         - containerPort: 6379
