@@ -1,0 +1,111 @@
+---
+- name: Install and verify Argo CD
+  hosts: controlplane
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Copy fixed Argo CD install manifest
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../files/argocd/install-v2.13.3.yaml"
+        dest: /root/argocd-install-v2.13.3.yaml
+        mode: "0644"
+
+    - name: Create Argo CD namespace
+      ansible.builtin.command:
+        cmd: kubectl --kubeconfig /root/.kube/config create namespace argocd
+      register: argocd_namespace
+      changed_when: argocd_namespace.rc == 0
+      failed_when:
+        - argocd_namespace.rc != 0
+        - "'AlreadyExists' not in argocd_namespace.stderr"
+
+    - name: Apply fixed Argo CD install manifest
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /root/.kube/config
+          apply -n argocd -f /root/argocd-install-v2.13.3.yaml
+
+    - name: Configure Argo CD server for local port-forward
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /root/.kube/config
+          -n argocd patch configmap argocd-cmd-params-cm
+          --type merge
+          -p '{"data":{"server.insecure":"true"}}'
+
+    - name: Poll Git more frequently in the lab
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /root/.kube/config
+          -n argocd patch configmap argocd-cm
+          --type merge
+          -p '{"data":{"timeout.reconciliation":"30s"}}'
+
+    - name: Restart Argo CD server after configuration change
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /root/.kube/config
+          -n argocd rollout restart deployment/argocd-server
+
+    - name: Wait for Argo CD server
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /root/.kube/config
+          -n argocd rollout status deployment/argocd-server --timeout=600s
+      changed_when: false
+
+    - name: Wait for Argo CD repo server
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /root/.kube/config
+          -n argocd rollout status deployment/argocd-repo-server --timeout=600s
+      changed_when: false
+
+    - name: Wait for ApplicationSet controller
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /root/.kube/config
+          -n argocd rollout status deployment/argocd-applicationset-controller --timeout=600s
+      changed_when: false
+
+    - name: Wait for Argo CD Redis
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /root/.kube/config
+          -n argocd rollout status deployment/argocd-redis --timeout=600s
+      changed_when: false
+
+    - name: Wait for Argo CD application controller
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /root/.kube/config
+          -n argocd rollout status statefulset/argocd-application-controller --timeout=600s
+      changed_when: false
+
+    - name: Read Argo CD server image
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /root/.kube/config
+          -n argocd get deployment argocd-server
+          -o jsonpath={.spec.template.spec.containers[0].image}
+      register: argocd_server_image
+      changed_when: false
+
+    - name: Assert Argo CD version
+      ansible.builtin.assert:
+        that:
+          - argocd_server_image.stdout == "quay.io/argoproj/argocd:v2.13.3"
+        fail_msg: "Unexpected Argo CD image: {{ argocd_server_image.stdout }}"
+
+    - name: Show Argo CD pods
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /root/.kube/config
+          -n argocd get pods -o wide
+      register: argocd_pods
+      changed_when: false
+
+    - name: Print Argo CD pod state
+      ansible.builtin.debug:
+        var: argocd_pods.stdout_lines
