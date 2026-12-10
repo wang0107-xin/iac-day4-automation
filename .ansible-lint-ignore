@@ -1,0 +1,6 @@
+# Day 4/5 already verified baseline
+playbooks/site.yml command-instead-of-module
+playbooks/site.yml no-changed-when
+playbooks/site.yml no-relative-paths
+playbooks/day5/install-argocd.yml no-changed-when
+playbooks/day5/install-argocd.yml no-relative-paths
