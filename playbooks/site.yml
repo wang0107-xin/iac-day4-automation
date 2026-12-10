@@ -407,7 +407,7 @@
       changed_when: false
 
     - name: Verify Kubernetes service DNS
-      ansible.builtin.shell: >-
+      ansible.builtin.command: >-
         kubectl --kubeconfig /root/.kube/config run dns-check
         --rm -i --restart=Never --image={{ dns_test_image }}
         --command -- nslookup kubernetes.default.svc.cluster.local
